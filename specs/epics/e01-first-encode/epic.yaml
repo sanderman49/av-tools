@@ -1,0 +1,7 @@
+id: e01
+title: First working encode
+stories:
+  - id: e01s01
+    title: Local video to MP4
+    bcps: 3
+    delta: ADDED
