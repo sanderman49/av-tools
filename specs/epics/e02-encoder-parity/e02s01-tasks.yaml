@@ -1,0 +1,22 @@
+story_id: e02s01
+spec: e02s01-configurable-exports.md
+title: Configurable video and audio exports
+status: failing
+bcps: 5
+tasks:
+  - id: 1
+    description: Implement typed export targets with real media tests
+    verify: cargo test --locked --manifest-path src-tauri/Cargo.toml -- --include-ignored
+    status: failing
+    risk: P0
+    allure:
+      severity: critical
+      categories: [Encoding, File safety]
+  - id: 2
+    description: Add compact export settings
+    verify: pnpm build
+    status: failing
+    risk: P2
+    allure:
+      severity: normal
+      categories: [UI]

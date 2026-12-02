@@ -1,0 +1,7 @@
+id: e02
+title: Open-Encoder feature parity
+stories:
+  - id: e02s01
+    title: Configurable video and audio exports
+    bcps: 5
+    delta: MODIFIED
