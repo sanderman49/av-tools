@@ -10,7 +10,7 @@
     "frontendDist": "../dist"
   },
   "app": {
-    "windows": [{ "label": "main", "title": "Sermon Tools", "width": 820, "height": 650 }],
+    "windows": [{ "label": "main", "title": "Sermon Tools", "width": 1120, "height": 650 }],
     "security": {
       "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src ipc: http://ipc.localhost"
     }

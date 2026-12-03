@@ -1,0 +1,22 @@
+story_id: e02s02
+spec: e02s02-presets-and-detection.md
+title: Local export presets and media detection
+status: passing
+bcps: 4
+tasks:
+  - id: 1
+    description: Add persistent presets and compact selection
+    verify: pnpm build && node --test tests/presets.test.mjs
+    status: passing
+    risk: P1
+    allure:
+      severity: high
+      categories: [Presets, UI]
+  - id: 2
+    description: Detect source streams and report media metadata
+    verify: cargo test --locked --manifest-path src-tauri/Cargo.toml -- --include-ignored
+    status: passing
+    risk: P1
+    allure:
+      severity: high
+      categories: [Media detection, Integration]

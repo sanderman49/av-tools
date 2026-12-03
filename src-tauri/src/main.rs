@@ -6,7 +6,13 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
-use tauri_plugin_dialog::DialogExt;
+mod export_settings;
+mod media_probe;
+mod output_paths;
+mod workbench_jobs;
+mod workbench_plan;
+#[cfg(test)]
+use export_settings::ExportSettings;
 
 fn installed_tool(name: &str) -> Result<PathBuf, String> {
     let filename = format!("{name}{}", env::consts::EXE_SUFFIX);
@@ -35,16 +41,18 @@ fn tool_command(program: &Path) -> Command {
     command
 }
 
-fn encode(source: &Path, output: &Path) -> Result<(), String> {
+#[cfg(test)]
+fn encode(source: &Path, output: &Path, settings: &ExportSettings) -> Result<(), String> {
+    let extension = settings.format.extension();
     if !source.is_absolute() || !source.is_file() {
-        return Err("Choose an existing local video file.".into());
+        return Err("Choose an existing local media file.".into());
     }
     if !output.is_absolute()
         || !output
             .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"))
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
     {
-        return Err("Choose a destination ending in .mp4.".into());
+        return Err(format!("Choose a destination ending in .{extension}."));
     }
     let replace = match output.symlink_metadata() {
         Ok(metadata) if metadata.is_file() => {
@@ -64,32 +72,21 @@ fn encode(source: &Path, output: &Path) -> Result<(), String> {
         Err(err) => return Err(format!("Could not check destination: {err}")),
     };
 
-    let ffmpeg = installed_tool("ffmpeg")?;
-    let ffprobe = installed_tool("ffprobe")?;
-    let probe = tool_command(&ffprobe)
-        .args([
-            "-v",
-            "error",
-            "-protocol_whitelist",
-            "file",
-            "-select_streams",
-            "V:0",
-            "-show_entries",
-            "stream=index",
-            "-of",
-            "csv=p=0",
-        ])
-        .arg(source)
-        .output()
-        .map_err(|err| format!("Could not run ffprobe: {err}"))?;
-    if !probe.status.success() || String::from_utf8_lossy(&probe.stdout).trim().is_empty() {
-        return Err("Could not read a video stream from the selected file.".into());
+    let input_args = settings.input_args()?;
+    let output_args = settings.output_args()?;
+    let info = media_probe::read(source)?;
+    if settings.format.is_video() && info.video.is_none() {
+        return Err("This file has no video. Choose an audio format.".into());
     }
+    if !settings.format.is_video() && info.audio.is_none() {
+        return Err("This file has no audio. Choose a video format.".into());
+    }
+    let ffmpeg = installed_tool("ffmpeg")?;
 
     // Stage beside the destination so a failed export leaves the existing file intact.
     let staged = tempfile::Builder::new()
         .prefix(".sermon-export-")
-        .suffix(".mp4")
+        .suffix(&format!(".{extension}"))
         .tempfile_in(output.parent().ok_or("Choose a valid output folder.")?)
         .map_err(|err| format!("Could not write to output folder: {err}"))?
         .into_temp_path();
@@ -103,23 +100,11 @@ fn encode(source: &Path, output: &Path) -> Result<(), String> {
             "-y",
             "-protocol_whitelist",
             "file",
-            "-i",
         ])
+        .args(input_args)
+        .arg("-i")
         .arg(source)
-        .args([
-            "-map",
-            "0:V:0",
-            "-map",
-            "0:a:0?",
-            "-c:v",
-            "libx264",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-movflags",
-            "+faststart",
-        ])
+        .args(output_args)
         .arg(staged_file)
         .output()
         .map_err(|err| format!("Could not run FFmpeg: {err}"))?;
@@ -144,35 +129,20 @@ fn encode(source: &Path, output: &Path) -> Result<(), String> {
     })
 }
 
-#[tauri::command]
-async fn export_mp4(window: tauri::Window, source: PathBuf) -> Result<Option<PathBuf>, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        // The native save dialog owns overwrite confirmation; the webview cannot supply a destination.
-        let Some(output) = window
-            .dialog()
-            .file()
-            .set_parent(&window)
-            .set_title("Save MP4")
-            .set_file_name("sermon-export.mp4")
-            .add_filter("MP4 video", &["mp4"])
-            .blocking_save_file()
-        else {
-            return Ok(None);
-        };
-        let output = output
-            .into_path()
-            .map_err(|err| format!("Invalid destination: {err}"))?;
-        encode(&source, &output)?;
-        Ok(Some(output))
-    })
-    .await
-    .map_err(|err| format!("Export stopped: {err}"))?
-}
-
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![export_mp4])
+        .manage(workbench_jobs::JobStore::default())
+        .invoke_handler(tauri::generate_handler![
+            media_probe::probe_media,
+            workbench_jobs::preview_workbench,
+            workbench_jobs::pick_output_override,
+            workbench_jobs::queue_workbench,
+            workbench_jobs::run_encode,
+            workbench_jobs::cancel_encode,
+            workbench_jobs::reveal_encode,
+            workbench_jobs::forget_finished,
+        ])
         .run(tauri::generate_context!())
         .expect("failed to start Sermon Tools");
 }
@@ -186,9 +156,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("source.mp4");
         std::fs::write(&source, b"source").unwrap();
-        assert!(encode(&source, &dir.path().join("./source.mp4"))
-            .unwrap_err()
-            .contains("other than the source"));
+        assert!(encode(
+            &source,
+            &dir.path().join("./source.mp4"),
+            &ExportSettings::default()
+        )
+        .unwrap_err()
+        .contains("other than the source"));
         assert_eq!(std::fs::read(source).unwrap(), b"source");
     }
 
@@ -208,8 +182,14 @@ mod tests {
                 "lavfi",
                 "-i",
                 "color=blue:s=64x64:d=1",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=1",
                 "-c:v",
                 "ffv1",
+                "-c:a",
+                "pcm_s16le",
             ])
             .arg(&source)
             .output()
@@ -219,14 +199,57 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&fixture.stderr)
         );
+        let info = media_probe::read(&source).unwrap();
+        assert!(info.video.is_some() && info.audio.is_some());
+        assert_eq!(info.duration, Some(1.0));
         let before = std::fs::read(&source).unwrap();
-        encode(&source, &output).unwrap();
+        let defaults = ExportSettings::default();
+        encode(&source, &output, &defaults).unwrap();
         std::fs::write(&output, b"previous export").unwrap();
         let invalid = dir.path().join("invalid.mkv");
         std::fs::write(&invalid, b"not a video").unwrap();
-        assert!(encode(&invalid, &output).is_err());
+        assert!(encode(&invalid, &output, &defaults).is_err());
         assert_eq!(std::fs::read(&output).unwrap(), b"previous export");
-        encode(&source, &output).unwrap();
+        encode(&source, &output, &defaults).unwrap();
+        for (json, name, stream, expected) in [
+            (
+                r#"{"format":"webm","codec":"libvp9","height":32,"framerate":"30","deinterlace":"bwdif","onlyInterlaced":true}"#,
+                "test.webm",
+                "v:0",
+                "vp9,32,30/1",
+            ),
+            (
+                r#"{"format":"wav","bitDepth":24,"channels":1}"#,
+                "test.wav",
+                "a:0",
+                "pcm_s24le",
+            ),
+        ] {
+            let settings = serde_json::from_str(json).unwrap();
+            let target = dir.path().join(name);
+            encode(&source, &target, &settings).unwrap();
+            let entries = if stream == "v:0" {
+                "stream=codec_name,height,r_frame_rate"
+            } else {
+                "stream=codec_name"
+            };
+            let probe = tool_command(&ffprobe)
+                .args([
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    stream,
+                    "-show_entries",
+                    entries,
+                    "-of",
+                    "csv=p=0",
+                ])
+                .arg(target)
+                .output()
+                .unwrap();
+            assert!(probe.status.success());
+            assert_eq!(String::from_utf8_lossy(&probe.stdout).trim(), expected);
+        }
         let check = tool_command(&ffprobe)
             .args([
                 "-v",

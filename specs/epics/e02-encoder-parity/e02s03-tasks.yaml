@@ -1,0 +1,22 @@
+story_id: e02s03
+spec: e02s03-encode-workbench.md
+title: Encode workbench and output jobs
+status: passing
+bcps: 8
+tasks:
+  - id: 1
+    description: Resolve and validate output paths, then run cancellable output jobs
+    verify: cargo test --locked --manifest-path src-tauri/Cargo.toml -- --include-ignored
+    status: passing
+    risk: P0
+    allure:
+      severity: critical
+      categories: [Encoding, File safety]
+  - id: 2
+    description: Build and verify the workbench, preset editor, and template builder
+    verify: pnpm build && node --test tests/*.test.mjs
+    status: passing
+    risk: P1
+    allure:
+      severity: high
+      categories: [UI, Presets]

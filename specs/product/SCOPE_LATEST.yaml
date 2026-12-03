@@ -4,12 +4,12 @@ core_value: Turn sermon recordings and authorized media into edited exports and 
 summary: |
   Sermon Tools is a new app for sermon production, not a rewrite in the Open-Encoder repository. Encoding is one part of the workflow. Retain Open-Encoder's user-facing encoding capabilities while replacing bundled FFmpeg sidecars with discovery of installed tools.
 
-  The wider product covers media intake, basic timeline editing, audio processing, transcription, and description generation. Experienced operators should be able to configure reusable presets where they help volunteers work with fewer decisions. Tasks that require judgment stay manual. Which settings are customizable, which belong in presets, and how presets work will evolve through prototyping and development. The entries below describe the product target; first-release scope is not yet approved.
+  The wider product covers media intake, basic timeline editing, audio processing, transcription, and description generation. Each tool has its own screen and its own presets. Experienced operators configure presets where they help volunteers work with fewer decisions. Tasks that require judgment stay manual. Which settings are customizable, which belong in presets, and how each tool uses them will evolve through prototyping and development. The entries below describe the product target; first-release scope is not yet approved.
 in_scope:
   - id: UX
-    outcome: Compare a guided workflow with a toolbox layout. Test both on the same preset setup and volunteer handoff, then the same sermon drop, edit, and export task. Explore where presets and automation help without deciding their final contents or behavior. Decide the workflow before committing to a UI design.
+    outcome: Use dedicated screens for separate tools. Test how volunteers run each tool with a preset and how operators configure it. Explore how tools hand off inputs and outputs without requiring a single guided workflow. Start testing with the real encoding flow before committing to navigation and layout details.
   - id: ENCODING
-    outcome: Retain all Open-Encoder encoding features. Inventory presets, probing, queue, history, progress, cancellation, video and audio export settings, hardware acceleration, output paths, and filename templates against the reference app before signing off on parity.
+    outcome: Retain all Open-Encoder encoding features. Inventory presets, probing, queue, history, progress, cancellation, video and audio export settings, hardware acceleration, output paths, and filename templates against the reference app before signing off on parity. Show the resolved filename and folder for each enabled output before queuing. Finished outputs offer a reveal action in the native file browser. Run independent encodes concurrently when a slot is available; cap concurrency and leave remaining jobs waiting.
   - id: TOOL_SETUP
     outcome: Detect installed ffmpeg and ffprobe on PATH or let users select installed executables. Explain missing or incompatible tools and unavailable encoding capabilities.
   - id: INTAKE
@@ -33,18 +33,20 @@ constraints:
   desktop_stack: Tauri + Vue
   design_system: IBM Carbon Design System
   ui_density: Prefer compact Carbon control sizes and spacing by default. Keep text readable and primary actions prominent.
+  disabled_submenus: Collapse the contents of disabled settings subsections. Keep the heading and any toggle visible, and restore previous values when re-enabled.
   first_milestone: Working local video-to-MP4 slice. Evaluate workflows on real functionality; defer manual editing to a later slice.
   first_release: Unset. The first milestone is discovery, not a release commitment.
   data_boundary: Keep transcription local if feasible. Make explicit that description generation sends transcript text to the selected provider; do not silently upload source media.
 success_criteria:
-  - An experienced operator can configure and hand off a preset in each prototype. A volunteer can drop a representative sermon, apply the preset, preview what will happen, find and correct a mistake with the manual editor, and reach mock outputs without changing advanced settings. Record completion, requests for help, and surprises to inform the workflow decision.
+  - An experienced operator can configure and hand off a tool-specific preset. A volunteer can use the encoding screen to drop a representative sermon, select the preset, tell what will be exported and where, and complete an export without opening advanced settings. Record completion, requests for help, and surprises to inform the layout.
   - A feature-by-feature Open-Encoder parity checklist passes on the supported platform matrix with compatible installed tools. Missing tools and unavailable encoder capabilities produce actionable messages.
+  - Video and audio destined for different folders show both locations before encoding. Independent outputs can progress together within the concurrency limit, and completed outputs can be revealed individually in the file browser.
   - A user can import authorized media from each confirmed source, make the agreed edits, apply built-in normalization, and export the result.
   - A representative sermon produces a usable transcript locally on agreed hardware, or documented test results show why local transcription is not yet viable.
   - A user can submit the sermon transcript with the configured prompt to each supported description provider and get a description back without uploading source media.
   - A separate feasibility decision records which external audio plug-in formats, if any, can be supported by platform.
 open_decisions:
-  - First-release boundary and the exact test fixtures and decision criteria for the prototype comparison.
+  - First-release boundary, navigation and handoffs between tools, and the test fixtures and criteria for evaluating the encoding screen.
   - Representative users, sermon lengths, target hardware, and supported OS versions and architectures.
   - Supported download sources and fallback when a source cannot be downloaded.
   - Whether description text uses the source recording or edited timeline, and when users review the transcript before sending it.
