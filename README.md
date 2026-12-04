@@ -10,7 +10,7 @@ pnpm install --ignore-scripts
 pnpm tauri dev
 ```
 
-Pick a preset from the **Preset** dropdown in the output plan, then drop a recording or use **Choose file**. Check the destination and filename for each output before queuing. Up to two outputs run at once. Use the job table to cancel an output or reveal its file after export.
+Pick a preset from the **Preset** dropdown in the output plan, then drop a recording or use **Choose file**. Check the destination and filename for each output. If the preset has no output folder, choose one in **Processing options** or when you click **Export**. Up to two outputs run at once. Use the job table to cancel an output or reveal its file after export.
 
 Choose **Manage presets…** from the **Preset** dropdown for video, audio, and path settings. Duplicate a built-in preset to make an editable copy. Focus a filename or folder field to insert template variables or type them directly. When a recording is selected, the preview uses its actual path.
 

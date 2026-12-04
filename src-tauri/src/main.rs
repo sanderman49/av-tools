@@ -130,16 +130,46 @@ fn encode(source: &Path, output: &Path, settings: &ExportSettings) -> Result<(),
 }
 
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .menu(|app| {
+            use tauri::menu::{Menu, MenuItem, MenuItemKind};
+            let menu = Menu::default(app)?;
+            if let Some(MenuItemKind::Submenu(application)) = menu.items()?.first() {
+                // Route the default Quit action through the same close guard as the window button.
+                if let Some(index) = application.items()?.len().checked_sub(1) {
+                    application.remove_at(index)?;
+                    application.append(&MenuItem::with_id(
+                        app,
+                        "guarded-quit",
+                        format!("Quit {}", app.package_info().name),
+                        true,
+                        Some("Cmd+Q"),
+                    )?)?;
+                }
+            }
+            Ok(menu)
+        })
+        .on_menu_event(|app, event| {
+            use tauri::Manager;
+            if event.id() == "guarded-quit" {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.close();
+                }
+            }
+        });
+    builder
         .plugin(tauri_plugin_dialog::init())
         .manage(workbench_jobs::JobStore::default())
         .invoke_handler(tauri::generate_handler![
             media_probe::probe_media,
+            export_settings::hardware_encoders,
             workbench_jobs::preview_workbench,
-            workbench_jobs::pick_output_override,
             workbench_jobs::queue_workbench,
             workbench_jobs::run_encode,
             workbench_jobs::cancel_encode,
+            workbench_jobs::retry_encode,
             workbench_jobs::reveal_encode,
             workbench_jobs::forget_finished,
         ])

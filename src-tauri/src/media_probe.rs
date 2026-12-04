@@ -11,6 +11,7 @@ pub struct Stream {
     pub field_order: Option<String>,
     pub avg_frame_rate: Option<String>,
     pub sample_rate: Option<String>,
+    pub bit_rate: Option<String>,
     pub channels: Option<u8>,
     pub bits_per_raw_sample: Option<String>,
     pub bits_per_sample: Option<u8>,
@@ -29,6 +30,7 @@ pub struct MediaInfo {
     pub video: Option<Stream>,
     pub audio: Option<Stream>,
     pub duration: Option<f64>,
+    pub format_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -40,6 +42,7 @@ struct ProbeOutput {
 #[derive(Deserialize)]
 struct ProbeFormat {
     duration: Option<String>,
+    format_name: Option<String>,
 }
 
 fn parse(bytes: &[u8]) -> Result<MediaInfo, String> {
@@ -47,13 +50,15 @@ fn parse(bytes: &[u8]) -> Result<MediaInfo, String> {
         .map_err(|err| format!("Could not read media details: {err}"))?;
     let duration = probe
         .format
-        .and_then(|format| format.duration)
+        .as_ref()
+        .and_then(|format| format.duration.as_deref())
         .and_then(|value| value.parse::<f64>().ok())
         .filter(|seconds| seconds.is_finite() && *seconds >= 0.0);
     let mut info = MediaInfo {
         video: None,
         audio: None,
         duration,
+        format_name: probe.format.and_then(|format| format.format_name),
     };
     for stream in probe.streams {
         match stream.codec_type.as_str() {
@@ -78,7 +83,7 @@ pub fn read(source: &Path) -> Result<MediaInfo, String> {
     let probe = super::tool_command(&ffprobe)
         .args([
             "-v", "error", "-protocol_whitelist", "file", "-show_entries",
-            "stream=codec_type,codec_name,width,height,field_order,avg_frame_rate,sample_rate,channels,bits_per_raw_sample,bits_per_sample:stream_disposition=attached_pic:format=duration",
+            "stream=codec_type,codec_name,width,height,field_order,avg_frame_rate,sample_rate,bit_rate,channels,bits_per_raw_sample,bits_per_sample:stream_disposition=attached_pic:format=duration,format_name",
             "-of", "json", "-i",
         ])
         .arg(source)
@@ -106,11 +111,14 @@ mod tests {
         let info = parse(br#"{"streams":[
             {"codec_type":"video","codec_name":"mjpeg","disposition":{"attached_pic":1}},
             {"codec_type":"video","codec_name":"h264","width":1920,"height":1080,"field_order":"tt"},
-            {"codec_type":"audio","codec_name":"aac"}],"format":{"duration":"33.25"}}"#).unwrap();
+            {"codec_type":"audio","codec_name":"aac","bit_rate":"128000"}],"format":{"duration":"33.25","format_name":"matroska,webm"}}"#).unwrap();
         let video = info.video.unwrap();
         assert_eq!(video.width, Some(1920));
         assert_eq!(video.field_order.as_deref(), Some("tt"));
-        assert_eq!(info.audio.unwrap().codec_name.as_deref(), Some("aac"));
+        let audio = info.audio.unwrap();
+        assert_eq!(audio.codec_name.as_deref(), Some("aac"));
+        assert_eq!(audio.bit_rate.as_deref(), Some("128000"));
         assert_eq!(info.duration, Some(33.25));
+        assert_eq!(info.format_name.as_deref(), Some("matroska,webm"));
     }
 }

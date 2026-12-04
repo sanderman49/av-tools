@@ -1,7 +1,7 @@
 use crate::{
     export_settings::{pair, ExportSettings, Format},
     media_probe::{self, MediaInfo, Stream},
-    output_paths::{self, OutputOverride, Paths, Variables},
+    output_paths::{self, Paths, Variables},
 };
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -13,7 +13,7 @@ pub struct Request {
     pub config: Config,
     pub preset_name: String,
     pub timestamp: String,
-    pub output_override: Option<OutputOverride>,
+    pub output_folder: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -56,6 +56,7 @@ struct AudioOptions {
 pub struct Output {
     kind: &'static str,
     pub path: PathBuf,
+    details: String,
 }
 
 pub struct PlannedJob {
@@ -134,10 +135,10 @@ fn prepare(
         .audio_enabled
         .then(|| audio_stream(info, &config.audio))
         .transpose()?;
-    if let Some((extension, _, _)) = &video {
-        put_video_variables(&mut variables, info, config, extension);
+    if let Some((extension, _, args)) = &video {
+        put_video_variables(&mut variables, info, config, extension, args);
     }
-    if let Some((extension, _)) = &audio {
+    if let Some((extension, args)) = &audio {
         variables.insert("AUDIO_FORMAT".into(), extension.clone());
         put_audio_variables(
             &mut variables,
@@ -145,6 +146,7 @@ fn prepare(
             &config.audio.options,
             info.audio.as_ref(),
             config.audio.format == Format::Source,
+            args,
         );
     }
     let mut push = |separate_audio: bool, extension: &str, input_args, output_args| {
@@ -154,11 +156,15 @@ fn prepare(
             &variables,
             separate_audio,
             extension,
-            request.output_override.as_ref(),
+            request.output_folder.as_deref(),
         )?;
         let kind = if separate_audio { "audio" } else { "video" };
         jobs.push(PlannedJob {
-            output: Output { kind, path },
+            output: Output {
+                kind,
+                path,
+                details: output_details(extension, separate_audio, &variables),
+            },
             root,
             source: source.to_owned(),
             duration: info.duration,
@@ -198,6 +204,50 @@ fn prepare(
         },
         jobs,
     ))
+}
+
+fn output_details(extension: &str, separate_audio: bool, vars: &Variables) -> String {
+    let get = |key: &str| vars.get(key).map(String::as_str).unwrap_or_default();
+    let mut details = vec![extension.to_ascii_uppercase()];
+    let mut add = |value: &str, prefix: &str, suffix: &str| {
+        if !value.is_empty() {
+            details.push(format!("{prefix}{value}{suffix}"));
+        }
+    };
+    if separate_audio {
+        add(get("AUDIO_BITRATE").trim_end_matches('k'), "", " kbps");
+        add(get("AUDIO_SAMPLE_RATE"), "", " Hz");
+        add(get("AUDIO_CHANNELS"), "Channels: ", "");
+    } else {
+        add(&get("CODEC").to_ascii_uppercase(), "", "");
+        add(&get("RESOLUTION").replace('x', "×"), "", "");
+        let rate = get("FRAMERATE");
+        let fps = rate.split_once('-').and_then(|(n, d)| {
+            let divisor = d.parse::<f64>().ok()?;
+            (divisor > 0.0).then_some(n.parse::<f64>().ok()? / divisor)
+        });
+        let rate = fps.map_or_else(
+            || rate.to_owned(),
+            |fps| {
+                format!("{fps:.3}")
+                    .trim_end_matches('0')
+                    .trim_end_matches('.')
+                    .to_owned()
+            },
+        );
+        add(&rate, "", " fps");
+        add(get("CRF"), "CRF ", "");
+    }
+    let mut summary = details.join(" · ");
+    let audio = get("VIDEO_AUDIO_CODEC");
+    if !separate_audio && !audio.is_empty() {
+        summary.push_str(&format!("\nAudio: {}", audio.to_ascii_uppercase()));
+        let bitrate = get("VIDEO_AUDIO_BITRATE").trim_end_matches('k');
+        if !bitrate.is_empty() {
+            summary.push_str(&format!(" · {bitrate} kbps"));
+        }
+    }
+    summary
 }
 
 fn video_streams(
@@ -329,10 +379,17 @@ fn audio_args(
         return Ok(());
     }
     if matches!(codec, "aac" | "opus" | "mp3" | "vorbis") {
-        if !(16..=1536).contains(&options.bitrate) {
-            return Err("Choose an audio bitrate between 16 and 1536 kbps.".into());
-        }
-        pair(args, "-b:a", format!("{}k", options.bitrate));
+        let bitrate = match options.bitrate {
+            0 => stream
+                .bit_rate
+                .as_deref()
+                .and_then(|value| value.parse::<u32>().ok())
+                .filter(|&value| value > 0)
+                .ok_or("Source audio bitrate is unavailable. Choose a bitrate in the preset.")?,
+            rate @ 16..=1536 => u32::from(rate) * 1000,
+            _ => return Err("Choose an audio bitrate between 16 and 1536 kbps.".into()),
+        };
+        pair(args, "-b:a", format!("{}k", f64::from(bitrate) / 1000.0));
     }
     if codec == "flac" {
         match bits {
@@ -499,6 +556,7 @@ fn put_audio_variables(
     settings: &AudioOptions,
     stream: Option<&Stream>,
     copy: bool,
+    args: &[String],
 ) {
     let source_rate = stream
         .and_then(|s| s.sample_rate.clone())
@@ -514,11 +572,10 @@ fn put_audio_variables(
     for (name, value) in [
         (
             "BITRATE",
-            if copy {
-                String::new()
-            } else {
-                format!("{}k", settings.bitrate)
-            },
+            args.windows(2)
+                .find(|pair| pair[0] == "-b:a")
+                .map(|pair| pair[1].clone())
+                .unwrap_or_default(),
         ),
         (
             "SAMPLE_RATE",
@@ -549,7 +606,13 @@ fn put_audio_variables(
     }
 }
 
-fn put_video_variables(vars: &mut Variables, info: &MediaInfo, config: &Config, extension: &str) {
+fn put_video_variables(
+    vars: &mut Variables,
+    info: &MediaInfo,
+    config: &Config,
+    extension: &str,
+    args: &[String],
+) {
     let video = &config.video;
     let original = video.format == Format::Source;
     let source = info.video.as_ref().expect("validated by video_streams");
@@ -638,7 +701,7 @@ fn put_video_variables(vars: &mut Variables, info: &MediaInfo, config: &Config, 
         (
             "VIDEO_AUDIO_CODEC",
             conditional(
-                config.track.enabled,
+                config.track.enabled && info.audio.is_some(),
                 if copied_audio {
                     info.audio
                         .as_ref()
@@ -660,6 +723,54 @@ fn put_video_variables(vars: &mut Variables, info: &MediaInfo, config: &Config, 
             &config.track.options,
             info.audio.as_ref(),
             copied_audio,
+            args,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn output_details_use_resolved_values_and_omit_missing_settings() {
+        let vars = [
+            ("CODEC", "h264"),
+            ("RESOLUTION", "1920x1080"),
+            ("FRAMERATE", "30000-1001"),
+            ("AUDIO_BITRATE", "128k"),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.into(), value.into()))
+        .collect();
+        assert_eq!(
+            output_details("mp4", false, &vars),
+            "MP4 · H264 · 1920×1080 · 29.97 fps"
+        );
+        assert_eq!(output_details("mp3", true, &vars), "MP3 · 128 kbps");
+    }
+
+    #[test]
+    fn matches_reported_audio_bitrate_only_for_lossy_encoding() {
+        let stream = serde_json::from_str(r#"{"codec_type":"audio","bit_rate":"127123"}"#).unwrap();
+        let missing = serde_json::from_str(r#"{"codec_type":"audio"}"#).unwrap();
+        let options = AudioOptions {
+            bitrate: 0,
+            sample_rate: 0,
+            channels: "source".into(),
+            bit_depth: 0,
+        };
+        let mut args = Vec::new();
+        audio_args(&mut args, "aac", &options, &stream, false).unwrap();
+        assert_eq!(args, ["-c:a", "aac", "-b:a", "127.123k"]);
+        let mut vars = Variables::new();
+        put_audio_variables(&mut vars, "AUDIO", &options, Some(&stream), false, &args);
+        assert_eq!(vars["AUDIO_BITRATE"], "127.123k");
+        assert!(audio_args(&mut Vec::new(), "mp3", &options, &missing, false).is_err());
+        for codec in ["flac", "pcm", "copy"] {
+            let mut args = Vec::new();
+            audio_args(&mut args, codec, &options, &missing, false).unwrap();
+            assert!(!args.iter().any(|arg| arg == "-b:a"));
+        }
     }
 }

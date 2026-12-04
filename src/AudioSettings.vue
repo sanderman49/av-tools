@@ -19,7 +19,7 @@ function chooseLayout(event: Event) {
 }
 </script>
 <template>
-  <NumericChoice v-if="lossy || copy" v-model="model.bitrate" label="Bitrate" units="kbps" :choices="bitrates" :disabled="disabled || copy" />
+  <NumericChoice v-if="lossy" v-model="model.bitrate" label="Bitrate" units="kbps" :choices="bitrates" source :disabled="disabled" />
   <label v-if="lossless || copy" class="setting-row"><span>Bit depth</span><select v-model="model.bitDepth" class="cds--select-input" :disabled="disabled || copy"><option :value="0">Match source</option><option :value="16">16-bit</option><option :value="24">24-bit</option><option :value="32" :disabled="format === 'flac'">32-bit</option></select></label>
   <NumericChoice v-model="model.sampleRate" label="Sample rate" units="Hz" :choices="sampleRates" source :disabled="disabled || copy" />
   <label class="setting-row"><span>Channels</span><select class="cds--select-input" :value="layout" :disabled="disabled || copy" @change="chooseLayout"><option value="source">Match source</option><option value="mono">Mono</option><option value="stereo">Stereo</option><option value="custom">Custom</option></select></label>

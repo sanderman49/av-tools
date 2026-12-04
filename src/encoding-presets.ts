@@ -8,7 +8,7 @@ export function hasUnsavedDrafts(drafts: Iterable<PresetDraft>, presets: readonl
   const settingsKey = (value: EncodingConfig) => JSON.stringify([value.videoEnabled, value.audioEnabled, value.video, value.audio, value.track, value.paths])
   for (const draft of drafts) {
     const saved = presets.find(preset => preset.id === draft.id)
-    if (draft.name !== (saved?.name ?? '') || settingsKey(draft.settings) !== settingsKey(saved?.settings ?? defaultEncodingConfig())) return true
+    if (draft.name.trim() !== (saved?.name ?? '') || settingsKey(draft.settings) !== settingsKey(saved?.settings ?? defaultEncodingConfig())) return true
   }
   return false
 }

@@ -1,5 +1,5 @@
 use crate::{
-    output_paths::{checked_parent, OutputOverride},
+    output_paths::checked_parent,
     workbench_plan::{self, Output, PlannedJob, Preview, Request},
 };
 use serde::Serialize;
@@ -25,7 +25,6 @@ pub struct JobStore(Arc<Store>);
 struct Store {
     next: AtomicU64,
     queue_approval: Mutex<()>,
-    override_approval: Mutex<Option<OverrideApproval>>,
     jobs: Mutex<HashMap<String, Entry>>,
 }
 struct Entry {
@@ -35,19 +34,22 @@ struct Entry {
     running: bool,
     finished: bool,
 }
+impl Entry {
+    fn cancelled(&self) -> bool {
+        !self.finished && !self.running && self.flag.load(Ordering::Acquire)
+    }
+
+    fn reserves_destination(&self) -> bool {
+        self.running || (self.prepared.is_some() && !self.cancelled())
+    }
+}
 #[derive(Serialize)]
 pub struct Queued {
     id: String,
     #[serde(flatten)]
     output: Output,
 }
-#[derive(Clone)]
-struct OverrideApproval {
-    id: String,
-    path: PathBuf,
-    stamp: FileStamp,
-}
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 struct FileStamp {
     len: u64,
     modified: Option<SystemTime>,
@@ -90,86 +92,6 @@ fn file_stamp(path: &Path, source: &Path) -> Result<Option<FileStamp>, String> {
 pub async fn preview_workbench(request: Request) -> Result<Preview, String> {
     tauri::async_runtime::spawn_blocking(move || {
         workbench_plan::plan(&request).map(|(preview, _)| preview)
-    })
-    .await
-    .map_err(|err| err.to_string())?
-}
-
-fn picker_stem(path: &Path, extension: Option<&str>) -> Result<String, String> {
-    let has_extension = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .zip(extension)
-        .is_some_and(|(actual, expected)| actual.eq_ignore_ascii_case(expected));
-    let name = if has_extension {
-        path.file_stem()
-    } else {
-        path.file_name()
-    };
-    name.and_then(|name| name.to_str())
-        .map(str::to_owned)
-        .ok_or_else(|| "Choose a supported filename.".into())
-}
-
-#[tauri::command]
-pub async fn pick_output_override(
-    window: Window,
-    state: State<'_, JobStore>,
-    directory: Option<PathBuf>,
-    stem: String,
-    extension: Option<String>,
-) -> Result<Option<OutputOverride>, String> {
-    let store = state.0.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let _guard = store
-            .queue_approval
-            .lock()
-            .map_err(|_| "Export approval is unavailable.")?;
-        let extension = extension.as_deref().filter(|ext| {
-            !ext.is_empty()
-                && ext.len() <= 8
-                && ext.bytes().all(|byte| byte.is_ascii_alphanumeric())
-        });
-        let filename = extension.map_or_else(|| stem.clone(), |ext| format!("{stem}.{ext}"));
-        let mut dialog = window
-            .dialog()
-            .file()
-            .set_parent(&window)
-            .set_title("Override export destination")
-            .set_file_name(filename);
-        if let Some(directory) = directory.filter(|dir| dir.is_dir()) {
-            dialog = dialog.set_directory(directory);
-        }
-        if let Some(ext) = extension {
-            dialog = dialog.add_filter(ext.to_ascii_uppercase(), &[ext]);
-        }
-        let Some(path) = dialog.blocking_save_file() else {
-            return Ok(None);
-        };
-        let path = path
-            .into_path()
-            .map_err(|err| format!("Invalid destination: {err}"))?;
-        let folder = path
-            .parent()
-            .ok_or("Choose a destination folder.")?
-            .canonicalize()
-            .map_err(|err| format!("Could not open destination folder: {err}"))?;
-        let stem = picker_stem(&path, extension)?;
-        let id = store.next.fetch_add(1, Ordering::Relaxed).to_string();
-        let confirmed = if extension.is_some() {
-            file_stamp(&path, Path::new(""))?.map(|stamp| OverrideApproval {
-                id: id.clone(),
-                path: folder.join(path.file_name().expect("picker_stem validated the name")),
-                stamp,
-            })
-        } else {
-            None
-        };
-        *store
-            .override_approval
-            .lock()
-            .map_err(|_| "Export approval is unavailable.")? = confirmed;
-        Ok(Some(OutputOverride { id, folder, stem }))
     })
     .await
     .map_err(|err| err.to_string())?
@@ -221,19 +143,15 @@ pub async fn queue_workbench(
         {
             let jobs = store.jobs.lock().map_err(|_| "The job list is unavailable.")?;
             if planned.iter().any(|job| jobs.values().any(|entry| {
-                (entry.running || entry.prepared.is_some()) && entry.destination == job.output.path
+                entry.reserves_destination() && entry.destination == job.output.path
             })) {
                 return Err("This destination already belongs to a queued or running export.".into());
             }
         }
-        let override_id = request.output_override.as_ref().map(|value| value.id.as_str());
-        let approval = store.override_approval.lock().map_err(|_| "Export approval is unavailable.")?.clone();
         let mut confirmed = Vec::new();
         for job in planned {
             let stamp = file_stamp(&job.output.path, &job.source)?;
-            let picked = approval.as_ref().is_some_and(|approval| Some(approval.id.as_str()) == override_id && job.output.path == approval.path && stamp.as_ref() == Some(&approval.stamp));
             if stamp.is_some()
-                && !picked
                 && !window
                     .dialog()
                     .message(format!(
@@ -251,9 +169,6 @@ pub async fn queue_workbench(
                 return Ok(Vec::new());
             }
             confirmed.push((job, stamp));
-        }
-        if approval.as_ref().is_some_and(|value| Some(value.id.as_str()) == override_id) {
-            *store.override_approval.lock().map_err(|_| "Export approval is unavailable.")? = None;
         }
         let mut jobs = store
             .jobs
@@ -304,6 +219,9 @@ pub async fn run_encode(
             let Some(entry) = jobs.get_mut(&id) else {
                 return Ok(false);
             };
+            if entry.cancelled() {
+                return Ok(false);
+            }
             let Some(prepared) = entry.prepared.take() else {
                 return Ok(false);
             };
@@ -322,6 +240,12 @@ pub async fn run_encode(
                 entry.running = false;
                 entry.finished = true;
             }
+        } else if result == Ok(false) {
+            if let Some(entry) = jobs.get_mut(&id) {
+                entry.running = false;
+                entry.flag.store(true, Ordering::Release);
+                entry.prepared = Some((job, stamp));
+            }
         } else {
             jobs.remove(&id);
         }
@@ -333,29 +257,60 @@ pub async fn run_encode(
 
 #[tauri::command]
 pub fn cancel_encode(state: State<'_, JobStore>, id: String) -> Result<(), String> {
-    let mut jobs = state
+    let jobs = state
         .0
         .jobs
         .lock()
         .map_err(|_| "The job list is unavailable.")?;
     if let Some(entry) = jobs.get(&id) {
-        if entry.running {
+        if !entry.finished {
             entry.flag.store(true, Ordering::Release);
-        } else if !entry.finished {
-            jobs.remove(&id);
         }
     }
     Ok(())
 }
 
+fn requeue_cancelled(jobs: &HashMap<String, Entry>, id: &str) -> Result<(), String> {
+    let entry = jobs
+        .get(id)
+        .filter(|entry| entry.cancelled())
+        .ok_or("This export is no longer available to retry.")?;
+    if jobs
+        .values()
+        .any(|other| other.reserves_destination() && other.destination == entry.destination)
+    {
+        return Err("This destination already belongs to a queued or running export.".into());
+    }
+    entry.flag.store(false, Ordering::Release);
+    Ok(())
+}
+
 #[tauri::command]
-pub fn forget_finished(state: State<'_, JobStore>) -> Result<(), String> {
+pub async fn retry_encode(state: State<'_, JobStore>, id: String) -> Result<(), String> {
+    let store = state.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = store
+            .queue_approval
+            .lock()
+            .map_err(|_| "Export approval is unavailable.")?;
+        let jobs = store
+            .jobs
+            .lock()
+            .map_err(|_| "The job list is unavailable.")?;
+        requeue_cancelled(&jobs, &id)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub fn forget_finished(state: State<'_, JobStore>, ids: Vec<String>) -> Result<(), String> {
     state
         .0
         .jobs
         .lock()
         .map_err(|_| "The job list is unavailable.")?
-        .retain(|_, entry| !entry.finished);
+        .retain(|id, entry| !ids.contains(id) || (!entry.finished && !entry.cancelled()));
     Ok(())
 }
 
@@ -520,22 +475,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn picker_removes_only_the_apps_extension_when_it_is_known() {
-        assert_eq!(
-            picker_stem(Path::new("Recording.mov.MP4"), Some("mp4")).unwrap(),
-            "Recording.mov"
-        );
-        assert_eq!(
-            picker_stem(Path::new("Recording.mov"), None).unwrap(),
-            "Recording.mov"
-        );
-        assert_eq!(
-            picker_stem(Path::new("Recording.mov"), Some("mp4")).unwrap(),
-            "Recording.mov"
-        );
-    }
-
-    #[test]
     fn progress_reports_elapsed_percent_speed_and_eta() {
         let mut updates = Vec::new();
         read_progress(
@@ -602,6 +541,22 @@ mod tests {
         assert!(jobs[0].output_args.iter().any(|argument| argument
             == "bwdif=mode=send_frame:deint=interlaced,scale=-2:128:flags=lanczos"));
         check_encoders(&jobs).unwrap();
+        let destination = jobs[0].output.path.clone();
+        let entry = |cancelled, running| Entry {
+            destination: destination.clone(),
+            prepared: None,
+            flag: Arc::new(AtomicBool::new(cancelled)),
+            running,
+            finished: false,
+        };
+        let mut entries = HashMap::from([
+            ("cancelled".into(), entry(true, false)),
+            ("other".into(), entry(false, true)),
+        ]);
+        assert!(requeue_cancelled(&entries, "cancelled").is_err());
+        entries.remove("other");
+        assert!(requeue_cancelled(&entries, "cancelled").is_ok());
+        assert!(requeue_cancelled(&entries, "cancelled").is_err());
         let flag = AtomicBool::new(false);
         std::thread::scope(|scope| {
             let tasks = jobs

@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     path::{Component, Path, PathBuf},
@@ -15,13 +15,6 @@ pub struct Paths {
     pub audio_name: String,
 }
 pub type Variables = BTreeMap<String, String>;
-
-#[derive(Deserialize, Serialize)]
-pub struct OutputOverride {
-    pub id: String,
-    pub folder: PathBuf,
-    pub stem: String,
-}
 
 pub fn expand(template: &str, variables: &Variables) -> String {
     let mut result = String::new();
@@ -134,15 +127,13 @@ pub fn target(
     vars: &Variables,
     audio: bool,
     extension: &str,
-    output_override: Option<&OutputOverride>,
+    output_folder: Option<&Path>,
 ) -> Result<(PathBuf, PathBuf), String> {
     let configured = expand(&paths.destination, vars);
-    let root = if let Some(overridden) = output_override {
-        overridden.folder.as_path()
-    } else if configured.trim().is_empty() {
-        source.parent().ok_or("The source has no parent folder.")?
-    } else {
+    let root = if !configured.trim().is_empty() {
         Path::new(&configured)
+    } else {
+        output_folder.ok_or("Choose an output folder.")?
     };
     if !root.is_absolute()
         || root.components().any(|part| match part {
@@ -171,43 +162,35 @@ pub fn target(
         root.strip_prefix(existing)
             .map_err(|_| "Could not resolve output folder.")?,
     );
-    if output_override.is_none() {
-        subfolder(
-            &mut parent,
-            &expand(&paths.subfolder, vars),
-            "Export subfolder",
-        )?;
-    }
+    subfolder(
+        &mut parent,
+        &expand(&paths.subfolder, vars),
+        "Export subfolder",
+    )?;
     let (folder, title, label) = if audio {
         (&paths.audio_folder, &paths.audio_name, "Audio")
     } else {
         (&paths.video_folder, &paths.video_name, "Video")
     };
-    if output_override.is_none() {
-        subfolder(
-            &mut parent,
-            &expand(folder, vars),
-            &format!("{label} subfolder"),
-        )?;
-    }
+    subfolder(
+        &mut parent,
+        &expand(folder, vars),
+        &format!("{label} subfolder"),
+    )?;
     checked_parent(&anchor, &parent)?;
-    let stem = if let Some(overridden) = output_override {
-        overridden.stem.clone()
+    let stem = if title.trim().is_empty() {
+        paths.video_name.trim()
     } else {
-        let stem = if title.trim().is_empty() {
-            paths.video_name.trim()
-        } else {
-            title.trim()
-        };
-        expand(
-            if stem.is_empty() {
-                "$SOURCE_NAME"
-            } else {
-                stem
-            },
-            vars,
-        )
+        title.trim()
     };
+    let stem = expand(
+        if stem.is_empty() {
+            "$SOURCE_NAME"
+        } else {
+            stem
+        },
+        vars,
+    );
     if !valid_name(&stem) {
         return Err(format!(
             "{label} filename must be a valid name without folders."
@@ -240,32 +223,26 @@ mod tests {
         assert_eq!(expand("$SOURCE_NAME_video", &vars), "Recording_video");
     }
     #[test]
-    fn override_uses_literal_folder_and_stem_but_never_sets_the_extension() {
+    fn requires_a_folder_and_keeps_preset_naming_with_a_selected_folder() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let source = root.join("recording.mov");
-        let selected = OutputOverride {
-            id: "test".into(),
-            folder: root.join("Custom"),
-            stem: "$SOURCE_NAME.mov".into(),
-        };
+        let selected = root.join("$SOURCE_NAME");
         let paths = Paths {
-            video_folder: "Ignored".into(),
-            audio_folder: "Ignored too".into(),
+            video_folder: "Video".into(),
+            video_name: "$SOURCE_NAME-final".into(),
             ..Default::default()
         };
         let vars = Variables::from([("SOURCE_NAME".into(), "recording".into())]);
         assert_eq!(
+            target(&source, &paths, &vars, false, "mp4", None).unwrap_err(),
+            "Choose an output folder."
+        );
+        assert_eq!(
             target(&source, &paths, &vars, false, "mp4", Some(&selected))
                 .unwrap()
                 .1,
-            selected.folder.join("$SOURCE_NAME.mov.mp4")
-        );
-        assert_eq!(
-            target(&source, &paths, &vars, true, "mp3", Some(&selected))
-                .unwrap()
-                .1,
-            selected.folder.join("$SOURCE_NAME.mov.mp3")
+            selected.join("Video/recording-final.mp4")
         );
     }
     #[test]
@@ -276,7 +253,7 @@ mod tests {
         std::fs::write(&source, b"source").unwrap();
         let vars = Variables::from([("SOURCE_NAME".into(), "recording".into())]);
         assert_eq!(
-            target(&source, &Paths::default(), &vars, false, "mp4", None)
+            target(&source, &Paths::default(), &vars, false, "mp4", Some(&dir))
                 .unwrap()
                 .1,
             dir.join("recording-export.mp4")
@@ -285,7 +262,7 @@ mod tests {
             subfolder: "../elsewhere".into(),
             ..Default::default()
         };
-        assert!(target(&source, &paths, &vars, false, "mp4", None)
+        assert!(target(&source, &paths, &vars, false, "mp4", Some(&dir))
             .unwrap_err()
             .contains("relative"));
     }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { isTauri } from '@tauri-apps/api/core'
+import { computed, onMounted, ref, watch } from 'vue'
+import { invoke, isTauri } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 import { audioFormats, codecs, containers, trackCodecs, type AudioOptions, type EncodingConfig } from './encoding-config'
 import AudioSettings from './AudioSettings.vue'
@@ -36,6 +36,17 @@ const trackFormat = computed(() => matchSource.value ? 'copy' : config.value.tra
 const trackArgs = computed<AudioOptions>(() => config.value.track)
 const audioArgs = computed<AudioOptions>(() => config.value.audio)
 const encoderAllowed = computed(() => encodeVideo.value && ['libx264','libx265'].includes(config.value.video.codec))
+const hardwareLabels: Record<string, string> = { videotoolbox: 'VideoToolbox', nvenc: 'NVENC', amf: 'AMF', qsv: 'Quick Sync', vaapi: 'VAAPI' }
+const hardwareEncoders = ref<string[]>([])
+const encoder = computed({
+  get: () => config.value.video.hardware === 'none' || hardwareEncoders.value.includes(config.value.video.hardware) ? config.value.video.hardware : '',
+  set: value => { config.value.video.hardware = value },
+})
+onMounted(async () => {
+  if (!isTauri()) return
+  try { hardwareEncoders.value = await invoke<string[]>('hardware_encoders') }
+  catch (cause) { emit('error', String(cause)) }
+})
 watch(() => config.value.video.format, format => {
   if (format !== 'source' && !(codecs[format] as readonly string[]).includes(config.value.video.codec)) config.value.video.codec = codecs[format][0]
   if (format !== 'source' && !(trackCodecs[format] as readonly string[]).includes(config.value.track.codec)) config.value.track.codec = trackCodecs[format][0]
@@ -57,7 +68,7 @@ async function browse() {
 <template>
   <div class="preset-editor">
     <fieldset class="setting-group"><legend>Output location</legend>
-      <div class="setting-row"><div class="label-help">Output folder <SettingHelp label="Output folder">Leave blank to use the source folder.</SettingHelp></div><div class="setting-inline start"><TemplateField v-model="config.paths.destination" label="Output folder" placeholder="$SOURCE_PATH" :variables="variables"/><button type="button" class="cds--btn cds--btn--ghost" :disabled="!isTauri()" @click="browse">Browse…</button></div></div>
+      <div class="setting-row"><div class="label-help">Output folder <SettingHelp label="Output folder">Leave blank to choose a folder in Processing options.</SettingHelp></div><div class="setting-inline start"><TemplateField v-model="config.paths.destination" label="Output folder" placeholder="Choose at export" :variables="variables" no-builder/><button type="button" class="cds--btn cds--btn--ghost" :disabled="!isTauri()" @click="browse">Browse…</button></div></div>
       <div class="setting-row"><div class="label-help">Export subfolder <SettingHelp label="Export subfolder">Optional folder inside the output folder for both exports.</SettingHelp></div><TemplateField v-model="config.paths.subfolder" label="Export subfolder" placeholder="Optional" :variables="variables"/></div>
     </fieldset>
     <fieldset class="setting-group" :disabled="!config.videoEnabled"><legend><label class="export-switch"><input v-model="config.videoEnabled" type="checkbox" role="switch" aria-label="Export video"><span></span></label> Video</legend>
@@ -70,12 +81,12 @@ async function browse() {
       <label v-if="encodeVideo && fps === 'custom'" class="setting-row"><span>Custom frame rate</span><input v-model.trim="config.video.framerate" class="cds--text-input" placeholder="48 or 24000/1001"></label>
       <div class="setting-row"><div class="label-help">Quality (CRF) <SettingHelp label="CRF"><strong>H.264 software encoding</strong><dl class="crf-values"><div><dt>Low</dt><dd>28</dd></div><div><dt>Medium</dt><dd>23</dd></div><div><dt>High</dt><dd>18</dd></div><div><dt>Very high</dt><dd>15</dd></div><div><dt>Virtually perfect</dt><dd>12</dd></div></dl><p>Lower CRF means higher quality and usually larger files.</p></SettingHelp></div><StepperField v-model="quality" label="CRF" :min="0" :max="qualityLimit" :disabled="!encodeVideo"/></div>
       <label class="setting-row"><span>Encoding speed</span><select v-model="config.video.speed" class="cds--select-input" :disabled="!encodeVideo"><option v-for="speed in speeds" :key="speed">{{ speed }}</option></select></label>
-      <div class="setting-row"><div class="label-help">Encoder <SettingHelp label="Encoder"><p>Software uses the CPU.</p><p>VideoToolbox uses Apple hardware. NVENC is NVIDIA, AMF is AMD, Quick Sync is Intel, and VAAPI is for supported Linux devices.</p></SettingHelp></div><select v-model="config.video.hardware" aria-label="Encoder" class="cds--select-input" :disabled="!encoderAllowed"><option value="none">Software</option><option value="videotoolbox">VideoToolbox</option><option value="nvenc">NVENC</option><option value="amf">AMF</option><option value="qsv">Quick Sync</option><option value="vaapi">VAAPI</option></select></div>
-      <label v-if="encoderAllowed && config.video.hardware === 'vaapi'" class="setting-row"><span>VAAPI device</span><input v-model.trim="config.video.vaapiDevice" class="cds--text-input" placeholder="/dev/dri/renderD128"></label>
+      <div class="setting-row"><div class="label-help">Encoder <SettingHelp label="Encoder"><p>Software uses the CPU. Hardware options depend on your operating system and require compatible hardware and FFmpeg support.</p></SettingHelp></div><select v-model="encoder" aria-label="Encoder" class="cds--select-input" :disabled="!encoderAllowed"><option v-if="!encoder" value="" disabled>Choose a supported encoder</option><option value="none">Software</option><option v-for="hardware in hardwareEncoders" :key="hardware" :value="hardware">{{ hardwareLabels[hardware] }}</option></select></div>
+      <label v-if="encoderAllowed && encoder === 'vaapi'" class="setting-row"><span>VAAPI device</span><input v-model.trim="config.video.vaapiDevice" class="cds--text-input" placeholder="/dev/dri/renderD128"></label>
       <label class="setting-row"><span>Deinterlace</span><select v-model="deinterlaceMode" class="cds--select-input" :disabled="!encodeVideo"><option value="off">Off</option><option value="auto">Auto-detect</option><option value="always">Always</option></select></label>
       <div v-if="deinterlaceMode !== 'off'" class="setting-row"><div class="label-help">Deinterlace method <SettingHelp label="Deinterlace method"><p><strong>BWDIF:</strong> Motion-adaptive; good for camera footage.</p><p><strong>YADIF:</strong> Fast, general-purpose.</p><p><strong>ESTDIF:</strong> Edge-directed; try it on jagged diagonals.</p></SettingHelp></div><select v-model="config.video.deinterlace" class="cds--select-input" aria-label="Deinterlace method" :disabled="!encodeVideo"><option>bwdif</option><option>yadif</option><option>estdif</option></select></div>
-      <fieldset class="setting-group track" :class="{ expanded: config.videoEnabled && config.track.enabled }"><legend><label class="export-switch"><input v-model="config.track.enabled" type="checkbox" role="switch" aria-label="Include audio in video"><span></span></label> Audio track</legend>
-        <template v-if="config.videoEnabled && config.track.enabled">
+      <fieldset class="setting-group track" :class="{ expanded: config.track.enabled }"><legend><label class="export-switch"><input v-model="config.track.enabled" type="checkbox" role="switch" aria-label="Include audio in video"><span></span></label> Audio track</legend>
+        <template v-if="config.track.enabled">
           <label class="setting-row"><span>Audio codec</span><select v-model="config.track.codec" class="cds--select-input" :disabled="matchSource"><option v-if="matchSource && config.track.codec !== 'copy'" :value="config.track.codec">{{ labels[config.track.codec] }}</option><option v-for="codec in trackCodecOptions" :key="codec" :value="codec">{{ labels[codec] }}</option></select></label>
           <AudioSettings :model-value="trackArgs" :format="trackFormat" :disabled="matchSource" />
         </template>
@@ -92,5 +103,5 @@ async function browse() {
   </div>
 </template>
 <style scoped>
-.preset-editor{min-width:0}.crf-values{margin-block:.375rem}.crf-values>div{display:flex;justify-content:space-between;gap:.75rem}.crf-values dd{margin:0;font-variant-numeric:tabular-nums}.setting-group{margin-block-start:.75rem;min-width:0}.setting-group legend{display:flex;align-items:center;gap:.5rem;font-weight:600}.setting-group:disabled > legend,.setting-group:disabled > .setting-row,:deep(.setting-row:has(:is(input,select):disabled)){color:var(--cds-text-disabled)}.setting-group:disabled .track{color:var(--cds-text-disabled)}.track{margin-block:.75rem;padding-inline-start:.75rem;border-inline-start:1px solid transparent}.track.expanded{border-inline-start-color:var(--cds-border-subtle)}.setting-inline,.label-help{display:flex;align-items:center;gap:.375rem}.label-help{gap:.25rem}.start{align-items:start}.start>div,.dimensions>div{flex:1;min-width:0}.export-switch{position:relative;display:inline-flex;align-items:center;min-height:1.5rem;width:2rem;cursor:pointer}.export-switch input{position:absolute;inset:0;width:100%;margin:0;opacity:0;cursor:pointer}.export-switch span{width:2rem;height:1rem;padding:.125rem;border-radius:1rem;background:var(--cds-toggle-off);pointer-events:none}.export-switch span::after{content:'';display:block;width:.75rem;height:.75rem;border-radius:50%;background:var(--cds-icon-on-color)}.export-switch input:checked+span{background:var(--cds-support-success)}.export-switch input:checked+span::after{transform:translateX(1rem)}.export-switch input:focus-visible+span{outline:2px solid var(--cds-focus);outline-offset:2px}.export-switch input:disabled+span{opacity:.45}
+.preset-editor{min-width:0}.crf-values{margin-block:.375rem}.crf-values>div{display:flex;justify-content:space-between;gap:.75rem}.crf-values dd{margin:0;font-variant-numeric:tabular-nums}.setting-group{margin-block-start:.75rem;min-width:0}.preset-editor>.setting-group+.setting-group{margin-block-start:1.25rem}.setting-group legend{display:flex;align-items:center;gap:.5rem;font-weight:600}.setting-group:disabled > legend,.setting-group:disabled > .setting-row,:deep(.setting-row:has(:is(input,select):disabled)){color:var(--cds-text-disabled)}.setting-group:disabled .track{color:var(--cds-text-disabled)}.track{margin-block:.75rem;padding-inline-start:.75rem;border-inline-start:1px solid transparent}.track.expanded{border-inline-start-color:var(--cds-border-subtle)}.setting-inline,.label-help{display:flex;align-items:center;gap:.375rem}.label-help{gap:.25rem}.start{align-items:start}.start>div,.dimensions>div{flex:1;min-width:0}.export-switch{position:relative;display:inline-flex;align-items:center;min-height:1.5rem;width:2rem;cursor:pointer}.export-switch input{position:absolute;inset:0;width:100%;margin:0;opacity:0;cursor:pointer}.export-switch span{width:2rem;height:1rem;padding:.125rem;border-radius:1rem;background:var(--cds-toggle-off);pointer-events:none}.export-switch span::after{content:'';display:block;width:.75rem;height:.75rem;border-radius:50%;background:var(--cds-icon-on-color)}.export-switch input:checked+span{background:var(--cds-support-success)}.export-switch input:checked+span::after{transform:translateX(1rem)}.export-switch input:focus-visible+span{outline:2px solid var(--cds-focus);outline-offset:2px}.export-switch input:disabled+span{opacity:.45}
 </style>

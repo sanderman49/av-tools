@@ -30,6 +30,9 @@ test('warns when leaving with existing or new preset edits, not untouched drafts
   assert.equal(hasUnsavedDrafts([draft, blank], [saved]), false)
   draft.settings.paths.videoName = '$SOURCE_NAME'
   assert.equal(hasUnsavedDrafts([draft, blank], [saved]), true)
+  draft.settings.paths.videoName = saved.settings.paths.videoName
+  draft.name = ' Sunday '
+  assert.equal(hasUnsavedDrafts([draft, blank], [saved]), false)
   blank.name = 'New preset'
   assert.equal(hasUnsavedDrafts([saved, blank], [saved]), true)
 })

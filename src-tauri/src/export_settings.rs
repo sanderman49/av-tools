@@ -92,6 +92,20 @@ impl Default for ExportSettings {
     }
 }
 
+fn encoders_for_os(os: &str) -> &'static [&'static str] {
+    match os {
+        "macos" => &["videotoolbox"],
+        "windows" => &["nvenc", "amf", "qsv"],
+        "linux" => &["nvenc", "amf", "qsv", "vaapi"],
+        _ => &[],
+    }
+}
+
+#[tauri::command]
+pub fn hardware_encoders() -> &'static [&'static str] {
+    encoders_for_os(std::env::consts::OS)
+}
+
 pub fn pair(args: &mut Vec<String>, key: &str, value: impl ToString) {
     args.extend([key.to_string(), value.to_string()]);
 }
@@ -224,6 +238,9 @@ impl ExportSettings {
         speed: usize,
     ) -> Result<(), String> {
         let hw = self.hardware.as_str();
+        if !hardware_encoders().contains(&hw) {
+            return Err("This hardware encoder is not supported on this platform. Choose another encoder in the preset.".into());
+        }
         let quality = self.quality;
         match hw {
             "nvenc" => {
@@ -243,10 +260,8 @@ impl ExportSettings {
                 pair(args, "-global_quality", quality.max(1));
                 pair(args, "-preset", &self.speed);
             }
-            "videotoolbox" if cfg!(target_os = "macos") => {
-                pair(args, "-q:v", 100 - u32::from(quality) * 100 / 51)
-            }
-            "vaapi" if cfg!(target_os = "linux") => pair(args, "-qp", quality),
+            "videotoolbox" => pair(args, "-q:v", 100 - u32::from(quality) * 100 / 51),
+            "vaapi" => pair(args, "-qp", quality),
             _ => return Err("This hardware encoder is not supported on this platform.".into()),
         }
         pair(args, "-c:v", format!("{family}_{hw}"));
@@ -372,6 +387,14 @@ fn valid_frame_rate(fps: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lists_only_platform_compatible_hardware_encoders() {
+        assert_eq!(encoders_for_os("macos"), &["videotoolbox"]);
+        assert_eq!(encoders_for_os("windows"), &["nvenc", "amf", "qsv"]);
+        assert_eq!(encoders_for_os("linux"), &["nvenc", "amf", "qsv", "vaapi"]);
+        assert!(encoders_for_os("other").is_empty());
+    }
 
     #[test]
     fn rejects_incompatible_or_invalid_settings() {
